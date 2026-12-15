@@ -11,12 +11,12 @@ const help = `Usage: tool-image [--ar N:M] [--resize N] [--format png|jpg] <file
 
     --ar N:M           Stretch one axis and apply gentle sharpening
     --resize N         Fit within N × N pixels, scaling up or down
-    --format png|jpg   Output format (default: png, JPEG quality: 90)
+    --format png|jpg   Override input format (JPEG quality: 90)
     -h, --help         Show this help
 
 Files and wildcard patterns accept absolute paths, relative paths, and ~/.
 Output goes beside each input. For example, --ar 16:9 --resize 400
-yields photo-ar16x9-400.png.
+on photo.jpg yields photo-ar16x9-400.jpg.
 `;
 
 function positiveInteger(value) {
@@ -62,9 +62,16 @@ async function convert(input, ratio, resize, format) {
         const operations = ['source[0]', '-auto-orient'];
         const suffixes = [];
 
+        let width, height;
+        if (ratio || format === undefined) {
+            const { stdout } = await exec('magick', [...operations, '-format', '%m %w %h', 'info:'], options);
+            const [inputFormat, inputWidth, inputHeight] = stdout.trim().split(/\s+/);
+            format ??= inputFormat === 'JPEG' ? 'jpg' : inputFormat.toLowerCase();
+            width = Number(inputWidth);
+            height = Number(inputHeight);
+        }
+
         if (ratio) {
-            const { stdout } = await exec('magick', [...operations, '-format', '%w %h', 'info:'], options);
-            const [width, height] = stdout.trim().split(' ').map(Number);
             const [horizontal, vertical] = ratio;
             const targetWidth = Math.max(width, Math.round(height * horizontal / vertical));
             const targetHeight = Math.max(height, Math.round(width * vertical / horizontal));
@@ -98,7 +105,7 @@ async function main() {
         options: {
             ar: { type: 'string' },
             resize: { type: 'string' },
-            format: { type: 'string', default: 'png' },
+            format: { type: 'string' },
             help: { type: 'boolean', short: 'h' }
         }
     });
@@ -116,7 +123,7 @@ async function main() {
     if (values.resize !== undefined && !positiveInteger(values.resize)) {
         throw new Error('--resize must be a positive integer');
     }
-    if (!['png', 'jpg'].includes(values.format)) {
+    if (values.format !== undefined && !['png', 'jpg'].includes(values.format)) {
         throw new Error('--format must be png or jpg');
     }
 

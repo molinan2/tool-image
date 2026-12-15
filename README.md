@@ -16,8 +16,9 @@ tool-image "~/Pictures/**/*.png" --ar 4:3 --resize 800 --format png
 sharpening. `--resize N` makes the longest side N pixels while preserving the
 aspect ratio. When combined, stretching and sharpening come first.
 
-PNG is the default. JPEG uses quality 90 and a white background for transparent
-areas. For animated or multipage inputs, the first frame or page is used.
+The output keeps each input’s format by default. Use `--format png` or
+`--format jpg` to override it. JPEG uses quality 90 and a white background for
+transparent areas. For animated or multipage inputs, the first frame or page is used.
 
 Outputs go beside their inputs. For `photo.png`, the suffix is `-ar16x9` for
 `--ar 16:9`, `-400` for `--resize 400`, and `-ar16x9-400` when combined.
