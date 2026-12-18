@@ -1,21 +1,22 @@
 #!/usr/bin/env node
 
 import { execFile } from 'node:child_process';
-import { glob, link, mkdtemp, rm, stat, symlink } from 'node:fs/promises';
+import { chmod, glob, link, mkdtemp, realpath, rename, rm, stat, symlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, parse, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const help = `Usage: tool-image [--ar N:M] [--resize N] [--format png|jpg] <file-or-pattern>...
+const help = `Usage: tool-image [--ar N:M] [--resize N] [--format png|jpg] [--replace] <file-or-pattern>...
 
-    --ar N:M           Stretch one axis and apply gentle sharpening
+    --ar N:M           Stretch one axis
     --resize N         Fit within N × N pixels, scaling up or down
     --format png|jpg   Override input format (JPEG quality: 90)
+    --replace          Replace each input at its original path and format
     -h, --help         Show this help
 
 Files and wildcard patterns accept absolute paths, relative paths, and ~/.
-Output goes beside each input. For example, --ar 16:9 --resize 400
+Dimension changes apply gentle sharpening. Output goes beside each input. For example, --ar 16:9 --resize 400
 on photo.jpg yields photo-ar16x9-400.jpg.
 `;
 
@@ -54,7 +55,9 @@ async function publish(output, input, suffix, format) {
     }
 }
 
-async function convert(input, ratio, resize, format) {
+async function convert(input, ratio, resize, format, inPlace) {
+    const source = inPlace ? await stat(input) : undefined;
+    if (source && !source.isFile()) throw new Error('Input must be a regular file');
     const temporary = await mkdtemp(join(dirname(input), '.tool-image-'));
     try {
         await symlink(input, join(temporary, 'source'));
@@ -63,10 +66,15 @@ async function convert(input, ratio, resize, format) {
         const suffixes = [];
 
         let width, height;
-        if (ratio || format === undefined) {
+        let dimensionsChanged = false;
+        if (ratio || resize !== undefined || format === undefined || inPlace) {
             const { stdout } = await exec('magick', [...operations, '-format', '%m %w %h', 'info:'], options);
             const [inputFormat, inputWidth, inputHeight] = stdout.trim().split(/\s+/);
-            format ??= inputFormat === 'JPEG' ? 'jpg' : inputFormat.toLowerCase();
+            const originalFormat = inputFormat === 'JPEG' ? 'jpg' : inputFormat.toLowerCase();
+            if (inPlace && format !== undefined && format !== originalFormat) {
+                throw new Error('--replace requires keeping the input format');
+            }
+            format ??= originalFormat;
             width = Number(inputWidth);
             height = Number(inputHeight);
         }
@@ -77,14 +85,22 @@ async function convert(input, ratio, resize, format) {
             const targetHeight = Math.max(height, Math.round(width * vertical / horizontal));
 
             if (targetWidth !== width || targetHeight !== height) {
-                operations.push('-resize', `${targetWidth}x${targetHeight}!`, '-unsharp', '0x0.5+0.25+0.02');
+                operations.push('-resize', `${targetWidth}x${targetHeight}!`);
+                width = targetWidth;
+                height = targetHeight;
+                dimensionsChanged = true;
             }
             suffixes.push(`ar${horizontal}x${vertical}`);
         }
 
         if (resize !== undefined) {
             operations.push('-resize', `${resize}x${resize}`);
+            dimensionsChanged ||= Number(resize) !== Math.max(width, height);
             suffixes.push(String(Number(resize)));
+        }
+
+        if (dimensionsChanged) {
+            operations.push('-unsharp', '0x0.5+0.30+0.02');
         }
 
         if (format === 'jpg') {
@@ -93,7 +109,13 @@ async function convert(input, ratio, resize, format) {
 
         const output = `output.${format}`;
         await exec('magick', [...operations, output], options);
-        return await publish(join(temporary, output), input, suffixes.join('-') || 'converted', format);
+        const outputPath = join(temporary, output);
+        if (inPlace) {
+            await chmod(outputPath, source.mode & 0o777);
+            await rename(outputPath, input);
+            return input;
+        }
+        return await publish(outputPath, input, suffixes.join('-') || 'converted', format);
     } finally {
         await rm(temporary, { recursive: true, force: true });
     }
@@ -106,6 +128,7 @@ async function main() {
             ar: { type: 'string' },
             resize: { type: 'string' },
             format: { type: 'string' },
+            replace: { type: 'boolean' },
             help: { type: 'boolean', short: 'h' }
         }
     });
@@ -130,7 +153,9 @@ async function main() {
     const inputs = new Set();
     for (const pattern of positionals) {
         try {
-            for (const input of await inputFiles(pattern)) inputs.add(input);
+            for (const input of await inputFiles(pattern)) {
+                inputs.add(values.replace ? await realpath(input) : input);
+            }
         } catch (error) {
             console.error(`${pattern}: ${error.message}`);
             process.exitCode = 1;
@@ -139,7 +164,7 @@ async function main() {
 
     for (const input of inputs) {
         try {
-            console.log(await convert(input, ratio?.map(Number), values.resize, values.format));
+            console.log(await convert(input, ratio?.map(Number), values.resize, values.format, values.replace));
         } catch (error) {
             if (error.code === 'ENOENT' && error.path === 'magick') {
                 throw new Error('ImageMagick 7 is required (magick must be on PATH)');
